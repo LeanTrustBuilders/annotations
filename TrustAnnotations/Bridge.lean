@@ -3,6 +3,7 @@ module
 public import TrustAnnotations.Core
 public meta import TrustAnnotations.Core
 public meta import Lean.Elab.Command
+public meta import Lean.Elab.Tactic
 
 @[expose] public section
 
@@ -10,24 +11,30 @@ public meta import Lean.Elab.Command
 # Bridges between the old and the new version of a definition
 
 When a definition is rewritten, everything above it changes meaning hash. A **bridge** proves that
-the old version equals the new one, so that what was reviewed above it can be carried to the new
-version.
+the old version equals the new one, or for a structure that the two correspond, so that what was
+reviewed above it can be carried to the new version.
 
 * `bridge_import "cone.json"` rebuilds, in the current environment, the old versions of the
   constants of a *cone* (the constants a set of old declarations needs, from where the two versions
   differ), exported from the old version by `trust-extract bridge-export`. Each old constant `c` is
   added through the kernel as `<ns>.OLD.c`, a reference to another cone constant going to its `OLD`
-  copy and any other reference to the constant of the same name. For each declaration the cone
-  marks, it adds a **goal** `<ns>.goal.c : Prop`: `∀ args, OLD.c args = c args` for a definition,
-  `(statement of OLD.c) = (statement of c)` for a theorem. The goal carries a `bridge_goal`
-  annotation with the old version's meaning hash, which a tool compares with the `OLD` copy's: equal
-  hashes mean the copy is the old version itself. With the library and the bridges in one
-  environment, trust-extract's `bridge.restored` facet gives each declaration above a proved goal its
-  meaning hash with the goal's declaration keeping its old hash: when that is a review's hash, the
-  review can be carried.
+  copy and any other reference to the constant of the same name; a structure is added as an
+  inductive type, with its constructor and recursor. For each declaration the cone marks, it adds a
+  **goal** `<ns>.goal.c : Prop`: `∀ args, OLD.c args = c args` for a definition,
+  `(statement of OLD.c) = (statement of c)` for a theorem, and for a structure
+  `∀ params data, (old Prop fields) ↔ (new Prop fields)`: the same data fields, in the same
+  positions and of the same types, and equivalent `Prop` fields (relation `up-to`). The goal
+  carries a `bridge_goal` annotation with the old version's meaning hash, which a tool compares with
+  the `OLD` copy's: equal hashes mean the copy is the old version itself. With the library and the
+  bridges in one environment, trust-extract's `bridge.restored` facet gives each declaration above a
+  proved goal its meaning hash with the goal's declaration keeping its old hash: when that is a
+  review's hash, the review can be carried.
 * `@[bridge]` marks a theorem whose type is a goal, `@[bridge_refuted]` one whose type is its
   negation. Both check this when applied, so a theorem cannot claim to settle a goal it does not
   state.
+* `bridge_structure` proves a structure's goal when each `Prop` field of either side is one of the
+  other side's, a field of one (one of a `Prop` structure, a class such as `LeftDistribClass`), or a
+  `Prop` structure built from them.
 
 The annotations are recorded in the generic extension of `TrustAnnotations.Core`, like every other.
 -/
@@ -41,6 +48,10 @@ syntax (name := bridge_refuted) (priority := high) &"bridge_refuted" : attr
 the root of the module's package (where its lakefile is), so that the module builds as a dependency
 too. -/
 syntax (name := bridgeImport) "bridge_import " str : command
+/-- `bridge_structure` proves a structure's bridge goal, `∀ params data, (old Prop fields) ↔ (new Prop
+fields)`, when each `Prop` field of either side is one of the other side's, a field of one (one of a
+`Prop` structure), or a `Prop` structure built from them. -/
+syntax (name := bridgeStructure) "bridge_structure" : tactic
 
 namespace TrustAnnotations.Bridge
 
@@ -104,6 +115,10 @@ structure Const where
   oldHash : String
   /-- Whether the cone asks for a goal on it. -/
   goal : Bool
+  /-- A structure's number of parameters. -/
+  numParams : Nat := 0
+  /-- A structure's constructor and its type. -/
+  ctor? : Option (Name × Expr) := none
 
 meta def decConst (exprs : Array Expr) (c : Json) : Except String Const := do
   let e (k : String) : Except String Expr := do return exprs[(← c.getObjValAs? Nat k)]!
@@ -112,21 +127,84 @@ meta def decConst (exprs : Array Expr) (c : Json) : Except String Const := do
     | .str "abbrev" => ReducibilityHints.abbrev
     | .num k => .regular k.mantissa.toNat.toUInt32
     | _ => .opaque
+  let ctor? ← match c.getObjVal? "ctor" with
+    | .ok k => do pure (some (← decName (← k.getObjVal? "name"), exprs[(← k.getObjValAs? Nat "type")]!))
+    | .error _ => pure none
   return { name := ← decName (← c.getObjVal? "name"), kind := ← c.getObjValAs? String "kind"
            levelParams := ← (← (← c.getObjVal? "levelParams").getArr?).toList.mapM decName
            type := ← e "type", value? := (e "value").toOption, hints
            oldHash := (c.getObjValAs? String "oldHash").toOption.getD ""
-           goal := (c.getObjValAs? Bool "goal").toOption.getD false }
+           goal := (c.getObjValAs? Bool "goal").toOption.getD false
+           numParams := (c.getObjValAs? Nat "numParams").toOption.getD 0, ctor? }
 
 /-! ## Rebuilding the old versions -/
 
 /-- The declaration that adds the old version of `c` as `old c.name`. -/
 meta def oldDecl (old : Name → Name) (c : Const) : Except String Declaration := do
+  match c.kind with
+  | "induct" =>
+    let some (ctor, ctorType) := c.ctor? | throw s!"{c.name}: no constructor"
+    return .inductDecl c.levelParams c.numParams
+      [{ name := old c.name, type := c.type, ctors := [{ name := old ctor, type := ctorType }] }] false
+  | _ =>
   let some value := c.value? | throw s!"{c.name}: no value"
   match c.kind with
   | "defn" => return .defnDecl (mkDefinitionValEx (old c.name) c.levelParams c.type value c.hints .safe [old c.name])
   | "thm" => return .thmDecl ⟨⟨old c.name, c.levelParams, c.type⟩, value, [old c.name]⟩
   | k => throw s!"{c.name}: cannot rebuild a {k}"
+
+/-- `p₁ ∧ … ∧ pₙ`, `True` for none. -/
+meta def mkConj (ps : Array Expr) : Expr :=
+  if ps.isEmpty then mkConst ``True else ps.pop.foldr (fun p acc => mkApp2 (mkConst ``And) p acc) ps.back!
+
+/-- The fields of the old and the new constructor's types `o` and `n` (after the parameters), the
+data fields shared as `xs`: `∀ xs, (old Prop fields) ↔ (new Prop fields)`. A field must be data in
+both or a proof in both, data of the same type, and no field may depend on a proof. -/
+meta partial def matchFields (o n : Expr) (xs oPs nPs : Array Expr) : MetaM Expr := do
+  match o, n with
+  | .forallE on od ob _, .forallE nn nd nb nbi =>
+    let od := od.consumeTypeAnnotations
+    let nd := nd.consumeTypeAnnotations
+    let op ← isProp od
+    let np ← isProp nd
+    if op != np then
+      throwError "the field {nn} is {if np then "a proof" else "data"} here, the old version's field {on} {if op then "a proof" else "data"}"
+    if np then
+      if ob.hasLooseBVars || nb.hasLooseBVars then throwError "a field after {nn} depends on that proof"
+      matchFields ob nb xs (oPs.push od) (nPs.push nd)
+    else
+      unless ← isDefEq od nd do
+        throwError "the field {nn} has type{indentExpr nd}\nhere, the old version's field {on}{indentExpr od}"
+      withLocalDecl nn nbi nd fun x => matchFields (ob.instantiate1 x) (nb.instantiate1 x) (xs.push x) oPs nPs
+  | .forallE .., _ | _, .forallE .. => throwError "the old version and this one have different numbers of fields"
+  | _, _ => mkForallFVars xs (mkApp2 (mkConst ``Iff) (mkConj oPs) (mkConj nPs))
+
+/-- The goal for a structure: `∀ params data, (old Prop fields) ↔ (new Prop fields)`, the old and new
+constructors having the same parameters, and the same data fields in the same positions. -/
+meta def structureGoal (old : Name → Name) (c : Const) : MetaM Expr := do
+  let some (.inductInfo nv) := (← getEnv).find? c.name | throwError "{c.name} is not an inductive type in this version"
+  let some (.inductInfo ov) := (← getEnv).find? (old c.name) | throwError "no old copy of {c.name}"
+  let [nctor] := nv.ctors | throwError "{c.name} has {nv.ctors.length} constructors in this version"
+  unless nv.numIndices == 0 && nv.all.length == 1 && !nv.isRec do throwError "{c.name} is not a structure in this version"
+  let us := nv.levelParams.map Level.param
+  if ov.levelParams.length != us.length then
+    throwError "{c.name} has {ov.levelParams.length} universe parameters in the old version, {us.length} here"
+  if ov.numParams != nv.numParams then
+    throwError "{c.name} has {ov.numParams} parameters in the old version, {nv.numParams} here"
+  let oc ← getConstInfoCtor ov.ctors[0]!
+  let nc ← getConstInfoCtor nctor
+  let oT := oc.type.instantiateLevelParams oc.levelParams us
+  let nT := nc.type.instantiateLevelParams nc.levelParams us
+  forallBoundedTelescope nT nv.numParams fun ps nBody => do
+    let mut oBody := oT
+    for p in ps do
+      let .forallE _ d b _ := oBody | throwError "the old version has fewer parameters"
+      unless ← isDefEq d (← inferType p) do
+        throwError "the parameter {p} has type{indentExpr (← inferType p)}\nhere, in the old version{indentExpr d}"
+      oBody := b.instantiate1 p
+    let g ← matchFields oBody nBody ps #[] #[]
+    check g
+    return g
 
 /-- The goal for `c`: `∀ args, OLD.c args = c args` for a definition, the equality of the two
 statements for a theorem. -/
@@ -171,7 +249,16 @@ meta def elabBridgeImport : CommandElab := fun stx => do
   let consts ← match names with
     | .ok ns => pure ns
     | .error e => throwError "{path}: {e}"
-  let cone : NameSet := consts.foldl (fun s n => s.insert n) {}
+  -- a structure's constructor and recursor are renamed with it
+  let blockNames : Except String (Array Name) := do
+    (← j.getObjValAs? (Array Json) "consts").foldlM (init := #[]) fun acc c => do
+      match c.getObjVal? "ctor" with
+      | .ok k => do return acc.push (← decName (← k.getObjVal? "name")) |>.push ((← decName (← c.getObjVal? "name")).str "rec")
+      | .error _ => return acc
+  let blockNames ← match blockNames with
+    | .ok ns => pure ns
+    | .error e => throwError "{path}: {e}"
+  let cone : NameSet := (consts ++ blockNames).foldl (fun s n => s.insert n) {}
   let old (n : Name) : Name := ns ++ `OLD ++ n
   let map (n : Name) : Name := if cone.contains n then old n else n
   let parsed := do
@@ -193,6 +280,10 @@ meta def elabBridgeImport : CommandElab := fun stx => do
     if ready.isEmpty then
       throwError "{path}: {rest.size} constants refer to cone constants that are not in the cone: {rest.map (·.name) |>.extract 0 5}"
     for c in ready do
+      -- a constructor or a recursor, added with its structure
+      if (← getEnv).contains (old c.name) then
+        added := added.insert (old c.name)
+        continue
       let decl ← match oldDecl old c with
         | .ok d => pure d
         | .error e => throwError "{path}: {e}"
@@ -205,16 +296,21 @@ meta def elabBridgeImport : CommandElab := fun stx => do
     let some info := (← getEnv).find? c.name
       | logWarning m!"no goal for {c.name}: it is not in this version"; continue
     -- An old and a new version of different types (arguments added, removed, reordered or retyped, other
-    -- universe parameters): no goal can state them equal. That goal is left out, with Lean's error, which
-    -- says where they differ; the others are still stated.
-    let value? ← tryCatch (some <$> liftTermElabM (goalValue old c)) fun e => do
-      logWarning m!"no goal for {c.name}: its old and new versions have different types:{indentD e.toMessageData}"
+    -- universe parameters), or two structures whose data differ: no goal can state them equal, or
+    -- corresponding. That goal is left out, with Lean's error, which says where they differ; the others
+    -- are still stated.
+    let isStructure := c.kind == "induct"
+    let value? ← tryCatch (some <$> liftTermElabM (if isStructure then structureGoal old c else goalValue old c)) fun e => do
+      if isStructure then
+        logWarning m!"no goal for {c.name}: its old and new versions do not have the same data:{indentD e.toMessageData}"
+      else
+        logWarning m!"no goal for {c.name}: its old and new versions have different types:{indentD e.toMessageData}"
       pure none
     let some value := value? | continue
     liftCoreM <| addDecl (.defnDecl (mkDefinitionValEx gname info.levelParams (.sort 0) value
       ReducibilityHints.abbrev .safe [gname]))
-    let payload := Json.mkObj [("old", toString (old c.name)), ("of", toString c.name),
-      ("oldHash", c.oldHash), ("relation", "eq"), ("from", fromJ)]
+    let payload := Json.mkObj [("old", toJson (toString (old c.name))), ("of", toJson (toString c.name)),
+      ("oldHash", toJson c.oldHash), ("relation", toJson (if isStructure then "up-to" else "eq")), ("from", fromJ)]
     liftCoreM <| addEntry { attr := `bridge_goal, decl := gname, payload := payload.compress } gname
 
 attribute [command_elab bridgeImport] elabBridgeImport
@@ -249,5 +345,69 @@ initialize
         | throwError "`@[bridge_refuted]` belongs on a theorem stating `¬ goal`, but `{decl}` states{indentExpr info.type}"
       let g ← goalOf `bridge_refuted decl negated "the negation of a bridge goal" info.type
       return { payload := Json.mkObj [("goal", toString g)], related? := some g }
+
+/-! ## `bridge_structure` -/
+
+/-- The proofs `h` holds: itself, and if it proves a conjunction, the proofs its two sides hold. -/
+meta partial def conjuncts (h : Expr) : MetaM (Array Expr) := do
+  let t ← whnfR (← inferType h)
+  if t.isAppOfArity ``And 2 then
+    return #[h] ++ (← conjuncts (mkProj ``And 0 h)) ++ (← conjuncts (mkProj ``And 1 h))
+  return #[h]
+
+/-- The `Prop` structure (one constructor, no indices, not recursive) `t` is an instance of, with
+its arguments. -/
+meta def propStructure? (t : Expr) : MetaM (Option (InductiveVal × List Level × Array Expr)) := do
+  let t ← whnfR t
+  let .const C us := t.getAppFn | return none
+  let some (.inductInfo v) := (← getEnv).find? C | return none
+  unless v.ctors.length == 1 && v.numIndices == 0 && !v.isRec do return none
+  unless ← isProp t do return none
+  return some (v, us, t.getAppArgs)
+
+/-- A proof of `target` from `pool`: one of them, a field of one (of a `Prop` structure), or, `depth`
+times over, the constructor of a `Prop` structure applied to such proofs. -/
+meta partial def fill (pool : Array Expr) (target : Expr) (depth : Nat := 1) : MetaM (Option Expr) := do
+  let mut cands := pool
+  for h in pool do
+    if let some (v, _, _) ← propStructure? (← inferType h) then
+      let ci ← getConstInfoCtor v.ctors[0]!
+      for k in [0:ci.numFields] do cands := cands.push (.proj v.name k h)
+  for c in cands do
+    if ← isDefEq (← inferType c) target then return some c
+  if depth == 0 then return none
+  let some (v, us, args) ← propStructure? target | return none
+  let ci ← getConstInfoCtor v.ctors[0]!
+  let ps := args.extract 0 v.numParams
+  let mut ty ← instantiateForall (ci.type.instantiateLevelParams ci.levelParams us) ps
+  let mut fields := #[]
+  for _ in [0:ci.numFields] do
+    let .forallE _ dom body _ := ty | return none
+    let some a ← fill pool dom.consumeTypeAnnotations (depth - 1) | return none
+    fields := fields.push a
+    ty := body.instantiate1 a
+  return some (mkAppN (.const ci.name us) (ps ++ fields))
+
+/-- A proof of `target`, a conjunction of `Prop` fields, from `h`, one of the other side's. -/
+meta partial def proveFields (pool : Array Expr) (target : Expr) : MetaM Expr := do
+  let t ← whnfR target
+  if t.isAppOfArity ``And 2 then
+    return mkApp4 (mkConst ``And.intro) t.appFn!.appArg! t.appArg!
+      (← proveFields pool t.appFn!.appArg!) (← proveFields pool t.appArg!)
+  if t.isConstOf ``True then return mkConst ``True.intro
+  let some p ← fill pool t | throwError "bridge_structure: no proof of{indentExpr t}\nfrom the other version's fields"
+  return p
+
+@[tactic bridgeStructure] meta def evalBridgeStructure : Tactic.Tactic := fun _ => do
+  let g ← Tactic.getMainGoal
+  g.withContext do
+    let t ← whnfR (← instantiateMVars (← g.getType))
+    let pf ← forallTelescopeReducing t fun xs body => do
+      let some (a, b) := (← whnfR body).iff? | throwError "bridge_structure: the goal is not a structure's bridge goal:{indentExpr body}"
+      let mp ← withLocalDeclD `h a fun h => do mkLambdaFVars #[h] (← proveFields (← conjuncts h) b)
+      let mpr ← withLocalDeclD `h b fun h => do mkLambdaFVars #[h] (← proveFields (← conjuncts h) a)
+      mkLambdaFVars xs (mkApp4 (mkConst ``Iff.intro) a b mp mpr)
+    g.assign pf
+    Tactic.replaceMainGoal []
 
 end TrustAnnotations.Bridge
