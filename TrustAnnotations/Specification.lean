@@ -755,7 +755,12 @@ private def andList (ns : Array Name) : MessageData :=
 `@[characterization]` with no keyword needs no predicate. The theorem is the characterization:
 
 * an **iff**, `R x (d …) ↔ Q x`: `Q` is the property, and the theorem says both halves at once;
-* a **uniqueness theorem**, `H₁ x → … → Hₙ x → R x (d …)`: its hypotheses on `x` are the property.
+* a **uniqueness theorem**, `H₁ x → … → Hₙ x → R x (d …)`: its hypotheses on `x` are the property;
+* with no candidate, the forms a library states its lemmas in: an **equation** `d … = e`, possibly under a
+  coercion to functions (`⇑(d …) y = e`); a **membership** `y ∈ d … ↔ Q y`; a **predicate** `d … ↔ Q`, `d`
+  a definition or an inductive type such as a structure. The definition has the property by reflexivity.
+  These are read first, and a class's operation, a numeral, logic and notation are never the definition:
+  `IsBig n ↔ 10 ≤ n` characterizes `IsBig`.
 
 `x` is the *candidate*, a variable the theorem quantifies over; `d` is the definition, read off the
 other side of the relation (or named, as `@[characterization d]`); `R` is the relation, read off the
@@ -779,14 +784,109 @@ arguments, not on its value.
 section TheoremForm
 open Meta
 
-/-- The definition `d` that a theorem of type `type` characterizes **totally**:
-`∀ args x, x = d args ↔ P` (either iff or equation the other way round), where `args` are all the other
-variables, each once, and the universe levels of `d` are distinct parameters. No assumption is left out:
-for every choice of its arguments, `d args` is the one object with the property `P`. So two versions of
-`d` with the same property are equal. A characterization by a uniqueness theorem, up to another relation,
-on a domain, or for some of the arguments only, is not total. -/
+/-- Logic and notation, which no characterization is about: `m = double n`, `¬ P`, `n ≥ 10` are
+statements, not a definition applied. -/
+def notADefinition : List Name :=
+  [``Eq, ``HEq, ``Iff, ``And, ``Or, ``Not, ``Exists, ``True, ``False, ``Ne, ``GE.ge, ``GT.gt]
+
+/-- `e` as a definition applied to arguments, with its universe levels, when a characterization can be
+about it: a definition or an opaque constant, and with `predicate` an inductive predicate too
+(`IsEVar X S P`, a structure). Never a projection, which is a class's operation (`≤` in `10 ≤ n`, a
+numeral's `OfNat.ofNat`), nor logic or notation (`notADefinition`, and with `predicate`, any reducible
+definition: `n ≥ 10` unfolds to `10 ≤ n`). With `explicit?`, only that definition. -/
+def definitionApp? (e : Expr) (explicit? : Option Name) (predicate : Bool) :
+    MetaM (Option (Name × Array Expr × List Level)) := do
+  let .const d us := e.getAppFn | return none
+  if explicit?.any (· != d) || notADefinition.contains d then return none
+  let env ← getEnv
+  if (env.getProjectionFnInfo? d).isSome then return none
+  match env.find? d with
+  | some (.defnInfo _) =>
+    if predicate && (← getReducibilityStatus d) == .reducible then return none
+  | some (.opaqueInfo _) => pure ()
+  | some (.inductInfo _) => unless predicate do return none
+  | _ => return none
+  return some (d, e.getAppArgs, us)
+
+/-- The memberships for which an element's membership determines the collection (`Set.ext`,
+`SetLike.ext`): not a list's or a multiset's, where the same elements make different collections. -/
+def extensionalMembership : List Name :=
+  [`Set.instMembership, `SetLike.instMembership, `Finset.instMembership]
+
+/-- A characterization that says what a definition is, with no candidate:
+
+* an **equation**, `d args = e` (or `e = d args`), possibly under a coercion to functions,
+  `⇑(d args) ys = e`;
+* a **membership**, `x ∈ d args ↔ P x`, when `d args` is a set, or set-like;
+* a **predicate**, `d args ↔ P`, when `d` is a predicate: a definition, or an inductive type such as a
+  structure.
+
+`extra` are the variables after the definition's arguments: the element of a membership, the arguments of
+a coerced function. -/
+structure Direct where
+  form : String
+  target : Name
+  levels : List Level
+  args : Array Expr
+  extra : Array Expr
+  /-- The side with the definition, and the other: the property. -/
+  side : Expr
+  property : Expr
+  /-- Whether membership determines the collection (`extensionalMembership`). -/
+  extensional : Bool := true
+
+/-- `concl`, under the variables `xs`, read as a `Direct` characterization: the left side first, then the
+right. With `variablesOnly`, only when the definition is applied to variables. An equation whose other side
+is a variable that is not one of the definition's arguments is a uniqueness theorem, not read here. -/
+def readDirect? (xs : Array Expr) (concl : Expr) (explicit? : Option Name) (variablesOnly : Bool) :
+    MetaM (Option Direct) := do
+  let ok (args : Array Expr) : Bool := !variablesOnly || args.all (·.isFVar)
+  if let some (_, l, r) := concl.eq? then
+    for (side, property) in [(l, r), (r, l)] do
+      let (inner, extra) := if side.isAppOf `DFunLike.coe && side.getAppNumArgs ≥ 5 then
+          (side.getArg! 4, side.getAppArgs.extract 5 side.getAppNumArgs) else (side, #[])
+      let some (d, args, us) ← definitionApp? inner explicit? false | continue
+      if property.isFVar && xs.contains property && !args.contains property then continue
+      unless ok args do continue
+      return some { form := "equation", target := d, levels := us, args, extra, side, property }
+  if let some (a, b) := concl.iff? then
+    for (side, property) in [(a, b), (b, a)] do
+      if side.isAppOfArity ``Membership.mem 5 then
+        let x := side.getArg! 4
+        let some (d, args, us) ← definitionApp? (side.getArg! 3) explicit? false | continue
+        unless x.isFVar && xs.contains x && !args.contains x && ok args do continue
+        let extensional := (side.getArg! 2).getAppFn.constName?.any extensionalMembership.contains
+        return some { form := "membership", target := d, levels := us, args, extra := #[x], side, property,
+                      extensional }
+      let some (d, args, us) ← definitionApp? side explicit? true | continue
+      unless (← isProp side) && ok args do continue
+      return some { form := "predicate", target := d, levels := us, args, extra := #[], side, property }
+  return none
+
+/-- Whether a `Direct` characterization under the variables `xs` is total: the definition applied to
+distinct variables, the others (an element, a function's arguments) distinct too, nothing else quantified,
+the universe levels distinct parameters, and a membership one that determines the collection. -/
+def Direct.total (r : Direct) (xs : Array Expr) : Bool :=
+  let vars := r.args ++ r.extra
+  vars.all (·.isFVar) && vars.toList.eraseDups.length == vars.size && xs.all vars.contains &&
+    r.levels.all (·.isParam) && r.levels.eraseDups.length == r.levels.length && r.extensional
+
+/-- The definition `d` that a theorem of type `type` characterizes **totally**: for every choice of its
+arguments, and with no assumption, it says which object `d args` is. So two versions of `d` characterized
+by the same property are equal. It is one of
+
+* `∀ args x, x = d args ↔ P x args` (or `d args = x`): `d args` is the one object with the property;
+* `∀ args, d args = e`, possibly as `∀ args ys, ⇑(d args) ys = e`, a coercion to functions;
+* `∀ args x, x ∈ d args ↔ P x args`, `d args` a set or set-like: it has exactly the elements with `P`;
+* `∀ args, d args ↔ P args`, `d` a predicate: a definition or an inductive type;
+
+where `args` are distinct variables, every one of the theorem's, and the universe levels of `d` are distinct
+parameters. A characterization by a uniqueness theorem, up to another relation, on a domain, or for some
+of the arguments only, is not total. -/
 def totalCharacterization? (type : Expr) : MetaM (Option Name) :=
   forallTelescope type fun xs concl => do
+    if let some r ← readDirect? xs concl none true then
+      return if r.total xs then some r.target else none
     let some (a, b) := concl.iff? | return none
     for rel in [a, b] do
       let some (_, l, r) := rel.eq? | continue
@@ -875,7 +975,45 @@ private def definitionIn? (defn : Expr) (explicit? : Option Name) : MetaM (Optio
     let some h := defn.getAppFn.constName? | return none
     let some info := (← getEnv).find? h | return none
     if ← Meta.isProp info.type then return none
+    -- a class's operation or a numeral is not a definition to characterize: in `10 ≤ n`, `≤` is no
+    -- relation the candidate `n` is `10` up to
+    if (← getEnv).getProjectionFnInfo? h |>.isSome then return none
     return some h
+
+/-- What a `Direct` characterization records: the property is proved for the definition by reflexivity;
+every other assumption is recorded as where it holds, as for the other forms. -/
+private def Direct.shape (r : Direct) (xs : Array Expr) (concl : Expr) : MetaM TheoremShape := do
+  let pp (e : Expr) : MetaM String := return (← ppExpr e).pretty (width := 1000)
+  let mut context : Array String := #[]
+  let mut variables : Array String := #[]
+  for x in xs do
+    if r.extra.contains x then continue
+    let ty ← inferType x
+    let inst := (← x.fvarId!.getBinderInfo).isInstImplicit
+    if (← Meta.isProp ty) || inst then
+      let s ← pp ty
+      context := context.push (if inst then s!"[{s}]" else s)
+    else variables := variables.push s!"{← x.fvarId!.getUserName} : {← pp ty}"
+  let mut specialized : Array String := #[]
+  let dInfo ← getFunInfoNArgs (.const r.target r.levels) r.args.size
+  let names := (← getConstInfo r.target).type.getForallBinderNames
+  for ((a, i), k) in (r.args.zip dInfo.paramInfo).zipIdx do
+    if i.binderInfo.isInstImplicit then continue
+    unless a.isFVar && xs.contains a do
+      specialized := specialized.push s!"{names.getD k `_} := {← pp a}"
+  let (relation, relationHead) := match r.form with
+    | "membership" => (r.side, ``Membership.mem)
+    | "predicate" => (concl, ``Iff)
+    | _ => (concl, ``Eq)
+  return { form := r.form, target := r.target
+           candidate := ← (match r.form, r.extra[0]? with
+             | "membership", some x => return (← x.fvarId!.getUserName).toString
+             | _, _ => return "")
+           relation := ← pp relation, relationHead
+           conditions := #[{ text := ← pp r.property, proved := true }]
+           context, variables, specialized
+           circular := restsThrough? (← getEnv) r.property.getUsedConstants r.target
+           total := r.total xs }
 
 /-- Reads `thmType` as a characterization stated by one theorem, trying the relation's two sides as
 the candidate, and for an iff its two sides as the relation. Existence is proved from `lemmasFor`
@@ -994,6 +1132,21 @@ private def readTheorem (thmType : Expr) (levelParams : List Name) (explicit? : 
             total := (← totalCharacterization? thmType) == some target }
     return none
 
+/-- Reads `thmType` as a characterization stated by one theorem: first an equation, a membership or a
+predicate about a definition applied to variables (`readDirect?`); then a characterization with a
+candidate, an iff or a uniqueness theorem (`readTheorem`); last an equation, a membership or a predicate
+about the definition at some of its arguments only. -/
+private def readCharacterization (thmType : Expr) (levelParams : List Name) (explicit? : Option Name)
+    (lemmasFor : Name → Array Name) : MetaM (Option TheoremShape) := do
+  let direct (variablesOnly : Bool) : MetaM (Option TheoremShape) :=
+    forallTelescope thmType fun xs concl => do
+      match ← readDirect? xs concl explicit? variablesOnly with
+      | some r => return some (← r.shape xs concl)
+      | none => return none
+  if let some s ← direct true then return some s
+  if let some s ← readTheorem thmType levelParams explicit? lemmasFor then return some s
+  direct false
+
 end TheoremForm
 
 /-! ### The attribute -/
@@ -1021,6 +1174,10 @@ with no predicate (see "A characterization stated by one theorem" above):
 ```lean
 @[characterization "the defining equation"]
 theorem eq_double_iff (n m : Nat) : m = double n ↔ m = n + n := …
+
+@[characterization] theorem regret_eq_sum_gap : regret ν A t ω = ∑ s ∈ range t, gap ν (A s ω) := …
+@[characterization] theorem mem_simplex_iff : w ∈ simplex α ↔ (∀ a, 0 ≤ w a) ∧ ∑ a, w a = 1 := …
+@[characterization] theorem isNumeraire_iff : IsNumeraire X S P ↔ … := …
 ```
 
 With a keyword, the predicate on the two theorems is optional — by default it is
@@ -1105,11 +1262,12 @@ initialize registerBuiltinAttribute {
         let lemmasFor (target : Name) : Array Name :=
           (specTheoremsFor env target).filterMap fun e =>
             if e.theoremName == declName then none else some e.theoremName
-        let some shape ← Meta.MetaM.run' (readTheorem info.type info.levelParams explicit? lemmasFor)
-          | throwError "`{declName}` does not state a characterization. That would be either an \
-              iff, `R x (definition …) ↔ property of x`, or a uniqueness theorem, \
-              `hypotheses on x → R x (definition …)`, where `x` is a variable of the theorem and \
-              `R` a relation applied to the two. Its statement is{indentExpr info.type}"
+        let some shape ← Meta.MetaM.run' (readCharacterization info.type info.levelParams explicit? lemmasFor)
+          | throwError "`{declName}` does not state a characterization. That would be an equation, \
+              `definition … = e`; an iff, `x ∈ definition … ↔ property of x`, \
+              `predicate … ↔ property` or `R x (definition …) ↔ property of x`; or a uniqueness \
+              theorem, `hypotheses on x → R x (definition …)`, where `x` is a variable of the theorem \
+              and `R` a relation applied to the two. Its statement is{indentExpr info.type}"
         let target := shape.target
         let some anchor := anchor? env declName target
           | throwError "cannot record that `{declName}` characterizes `{target}`: both are declared \
@@ -1120,8 +1278,9 @@ initialize registerBuiltinAttribute {
           throwError "`{declName}` is already registered as a characterization"
         if let some through := shape.circular then
           if characterization.checkNotCircular.get (← getOptions) then
-            logWarning m!"the property `{declName}` states about `{shape.candidate}` \
-              {circularityNote target through}, the definition it characterizes: a property that \
+            let what := if shape.candidate.isEmpty then m!"the property in `{declName}`"
+              else m!"the property `{declName}` states about `{shape.candidate}`"
+            logWarning m!"{what} {circularityNote target through}, the definition it characterizes: a property that \
               rests on the definition pins nothing down. Set \
               `characterization.checkNotCircular` to `false` to silence this."
         let open_ := shape.conditions.filter (!·.proved)

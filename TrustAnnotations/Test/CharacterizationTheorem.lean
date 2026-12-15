@@ -286,19 +286,9 @@ error: `@[characterization]` belongs on a theorem that states a characterization
 @[characterization]
 def notATheorem : Nat := 0
 
--- Neither side of the relation is a variable of the theorem: this specifies `double`, it does not
--- characterize it.
-/--
-error: `TrustAnnotations.Test.CharacterizationTheorem.double_eq` does not state a characterization. That would be either an iff, `R x (definition …) ↔ property of x`, or a uniqueness theorem, `hypotheses on x → R x (definition …)`, where `x` is a variable of the theorem and `R` a relation applied to the two. Its statement is
-  ∀ (n : Nat), double n = n + n
--/
-#guard_msgs in
-@[characterization]
-theorem double_eq (n : Nat) : double n = n + n := rfl
-
 -- The definition named does not appear where the relation needs it.
 /--
-error: `TrustAnnotations.Test.CharacterizationTheorem.eq_triple'` does not state a characterization. That would be either an iff, `R x (definition …) ↔ property of x`, or a uniqueness theorem, `hypotheses on x → R x (definition …)`, where `x` is a variable of the theorem and `R` a relation applied to the two. Its statement is
+error: `TrustAnnotations.Test.CharacterizationTheorem.eq_triple'` does not state a characterization. That would be an equation, `definition … = e`; an iff, `x ∈ definition … ↔ property of x`, `predicate … ↔ property` or `R x (definition …) ↔ property of x`; or a uniqueness theorem, `hypotheses on x → R x (definition …)`, where `x` is a variable of the theorem and `R` a relation applied to the two. Its statement is
   ∀ (n m : Nat), m - n = n + n → n ≤ m → m = triple n
 -/
 #guard_msgs in
