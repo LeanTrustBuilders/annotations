@@ -308,11 +308,75 @@ theorem eq_triple' (n m : Nat) (h₁ : m - n = n + n) (h₂ : n ≤ m) : m = tri
 
 -- A property that mentions the definition pins nothing down.
 /--
-warning: the property `TrustAnnotations.Test.CharacterizationTheorem.circular` states about `m` mentions `TrustAnnotations.Test.CharacterizationTheorem.double`, the definition it characterizes: a property that refers to the definition pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
+warning: the property `TrustAnnotations.Test.CharacterizationTheorem.circular` states about `m` mentions `TrustAnnotations.Test.CharacterizationTheorem.double`, the definition it characterizes: a property that rests on the definition pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
 -/
 #guard_msgs in
 @[characterization]
 theorem circular (n m : Nat) (h : m = double n) : m = double n := h
+
+/-- `n` again. -/
+def double' (n : Nat) : Nat := n + n
+
+/-- Four times `n`. -/
+def quadruple (n : Nat) : Nat := double n + double n
+
+-- Nor does one that rests on it through another definition, though the theorem is an iff.
+/--
+warning: the property `TrustAnnotations.Test.CharacterizationTheorem.circularThrough` states about `m` rests on `TrustAnnotations.Test.CharacterizationTheorem.double`, through `TrustAnnotations.Test.CharacterizationTheorem.quadruple`, the definition it characterizes: a property that rests on the definition pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
+-/
+#guard_msgs in
+@[characterization]
+theorem circularThrough (n m : Nat) : m = double n ↔ m + double' n = quadruple n := by
+  unfold quadruple double' double; omega
+
+-- Resting on it inside a proof is no circularity.
+/-- `n`, with a proof about `double`. -/
+def withProof (n : Nat) : { m : Nat // m = n } := ⟨n, by have : double n = n + n := rfl; omega⟩
+
+#guard_msgs in
+@[characterization]
+theorem throughProof (n m : Nat) : m = double n ↔ m = (withProof n).1 + n := by
+  unfold double withProof; exact Iff.rfl
+
+/-! ## Total characterizations
+
+`total` is recorded for an iff that covers every argument of the definition, with no other assumption. -/
+
+/-- `n`, capped at `c`. -/
+def capped (c n : Nat) : Nat := if n ≤ c then n else c
+
+@[characterization] theorem capped_total (c n m : Nat) : capped c n = m ↔ m = min n c := by
+  unfold capped; rw [Nat.min_def]; exact eq_comm
+@[characterization] theorem capped_whole (f : Nat → Nat → Nat) : f = capped ↔ ∀ c n, f c n = min n c := by
+  constructor
+  · rintro rfl c n; unfold capped; rw [Nat.min_def]
+  · intro h; funext c n; rw [h]; unfold capped; rw [Nat.min_def]
+@[characterization] theorem capped_domain (c n m : Nat) (h : n ≤ c) : m = capped c n ↔ m = n := by
+  simp [capped, h]
+@[characterization] theorem capped_diag (n m : Nat) : m = capped n n ↔ m = n := by
+  simp [capped]
+@[characterization] theorem capped_seven (n m : Nat) : m = capped 7 n ↔ m = min n 7 := by
+  unfold capped; rw [Nat.min_def]
+set_option characterization.checkExistence false in
+@[characterization] theorem capped_candidate (c n m : Nat) (_ : m ≤ c) : m = capped c n ↔ m = min n c := by
+  unfold capped; rw [Nat.min_def]
+
+/--
+info: capped_total: true
+capped_whole: true
+capped_domain: false
+capped_diag: false
+capped_seven: false
+capped_candidate: false
+eq_double_iff: true
+eq_triple: false
+-/
+#guard_msgs in
+run_cmd do
+  let es := charEntries (← getEnv)
+  let lines := [``capped_total, ``capped_whole, ``capped_domain, ``capped_diag, ``capped_seven, ``capped_candidate,
+    ``eq_double_iff, ``eq_triple].map fun n => s!"{n.getString!}: {(es.find? (·.declName == n)).any (·.total)}"
+  logInfo ("\n".intercalate lines)
 
 /--
 error: `TrustAnnotations.Test.CharacterizationTheorem.eq_double_iff` is already registered as a characterization
