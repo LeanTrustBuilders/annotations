@@ -298,11 +298,22 @@ condition carrying none of the content — so it is a warning, and it can be swi
 def seven : Nat := 7
 
 /--
-warning: `TrustAnnotations.Test.Characterization.IsCircular` is marked as a characterizing property of `TrustAnnotations.Test.Characterization.seven`, but it mentions `TrustAnnotations.Test.Characterization.seven`: a property that refers to the definition it characterizes pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
+warning: `TrustAnnotations.Test.Characterization.IsCircular` is marked as a characterizing property of `TrustAnnotations.Test.Characterization.seven`, but it mentions `TrustAnnotations.Test.Characterization.seven`: a property that rests on the definition it characterizes pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
 -/
 #guard_msgs in
 @[characterization property seven]
 def IsCircular (n : Nat) : Prop := n = seven
+
+/-- Seven, and one more. -/
+def eight : Nat := seven + 1
+
+-- Through another definition too.
+/--
+warning: `TrustAnnotations.Test.Characterization.IsCircularThrough` is marked as a characterizing property of `TrustAnnotations.Test.Characterization.seven`, but it rests on `TrustAnnotations.Test.Characterization.seven`, through `TrustAnnotations.Test.Characterization.eight`: a property that rests on the definition it characterizes pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this.
+-/
+#guard_msgs in
+@[characterization property seven]
+def IsCircularThrough (n : Nat) : Prop := n + 1 = eight
 
 #guard_msgs in
 set_option characterization.checkNotCircular false in

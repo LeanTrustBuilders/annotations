@@ -51,7 +51,7 @@ one thing an auditing tool must not do.
 Both attributes record their entries in the generic extension of `TrustAnnotations.Core`, as
 annotations `specifies` (payload `{"target", "comment"}`) and `characterization` (payload
 `{"role", "property", "target", "relation", "relationHead", "comment"}`, plus `{"form",
-"candidate", "conditions", "context", "variables", "complete"}` for a characterization stated by one theorem) on
+"candidate", "conditions", "context", "variables", "complete", "total"}` for a characterization stated by one theorem) on
 the annotated declaration. A tool reading a compiled project therefore reads them as it reads every other
 attribute of this package, by linking the core once, and `specEntries` and `charEntries` rebuild the
 records below from there. The payload keys are the on-disk format; the structures are not.
@@ -443,6 +443,9 @@ structure CharEntry where
   quantifies over (`G := ℝ`), so that it covers only that case. Empty when it is as general as the
   definition. -/
   specialized : Array String := #[]
+  /-- On a `.theorem` entry: whether it is total (`totalCharacterization?`): an iff that says, for every
+  argument of the definition and with no other assumption, which object the definition is. -/
+  total : Bool := false
 deriving Repr, Inhabited, BEq
 
 /-- Whether a characterization stated by a theorem is complete: the definition was shown to satisfy
@@ -463,7 +466,7 @@ def CharEntry.toEntry (e : CharEntry) : Entry :=
         ("proved", toJson c.proved), ("by", toJson (c.provedBy.map (·.toString))),
         ("assuming", toJson c.assuming)])),
      ("context", toJson e.context), ("variables", toJson e.variables),
-     ("specialized", toJson e.specialized), ("complete", toJson e.complete)]
+     ("specialized", toJson e.specialized), ("complete", toJson e.complete), ("total", toJson e.total)]
   { attr := `characterization, decl := e.declName, payload := (Json.mkObj (base ++ extra)).compress }
 
 /-- Every characterization annotation visible in `env`, in declaration order. The entry point for
@@ -488,7 +491,8 @@ def charEntries (env : Environment) : Array CharEntry :=
              comment := str "comment", form := str "form", candidate := str "candidate"
              conditions, context := (j.getObjValAs? (Array String) "context").toOption.getD #[]
              variables := (j.getObjValAs? (Array String) "variables").toOption.getD #[]
-             specialized := (j.getObjValAs? (Array String) "specialized").toOption.getD #[] }
+             specialized := (j.getObjValAs? (Array String) "specialized").toOption.getD #[]
+             total := (j.getObjValAs? Bool "total").toOption.getD false }
 
 /-- The definitions `pred` is registered as characterizing. Empty for a predicate that carries no
 `@[characterization property]`, which is what the attribute uses to reject a theorem pointing at
@@ -701,11 +705,41 @@ private def inferProperty (env : Environment) (thmType : Expr) (role : CharRole)
         if registered n then return some n
     return none
 
-/-- The constants a candidate property is built out of. A `structure` or `class` has its fields'
-types nowhere in here, so the circularity check below does not see through one — a limitation, not
-a soundness hole, since the check is a warning either way. -/
-private def predicateUses (info : ConstantInfo) : Array Name :=
-  info.type.getUsedConstants ++ (info.value?.map Expr.getUsedConstants).getD #[]
+/-- What the constant `n` is made of, its proofs aside: the constants its type mentions, and its value
+or its constructors' types. Nothing for a theorem: what uses one uses it in a proof. -/
+private def contentUses (env : Environment) (n : Name) : Array Name :=
+  match env.find? n with
+  | none | some (.thmInfo _) => #[]
+  | some info =>
+    info.type.getUsedConstants ++ match info with
+      | .defnInfo v => v.value.getUsedConstants
+      | .opaqueInfo v => v.value.getUsedConstants
+      | .inductInfo v => v.ctors.toArray
+      | .ctorInfo v => #[v.induct]
+      | .recInfo v => v.all.toArray
+      | _ => #[]
+
+/-- Through which of `uses` a property resting on them rests on `target`: `target` itself, or one whose
+content mentions it, at any depth. A property proved to characterize a definition may rest on that
+definition through another one: "the supremum is the least upper bound" pins nothing down when the order is
+the one of a structure built with that supremum. -/
+private def restsThrough? (env : Environment) (uses : Array Name) (target : Name) : Option Name := Id.run do
+  if uses.contains target then return some target
+  let mut seen : Std.HashSet Name := {}
+  for u in uses do
+    let mut todo := #[u]
+    while !todo.isEmpty do
+      let n := todo.back!
+      todo := todo.pop
+      if n == target then return some u
+      if seen.contains n then continue
+      seen := seen.insert n
+      todo := todo ++ contentUses env n
+  return none
+
+/-- How the circularity warnings say it. -/
+private def circularityNote (target through : Name) : MessageData :=
+  if through == target then m!"mentions `{target}`" else m!"rests on `{target}`, through `{through}`"
 
 /-- `` `a` ``, `` `a` and `b` ``, `` `a`, `b` and `c` `` — for listing candidate targets in an
 error message. -/
@@ -744,6 +778,28 @@ arguments, not on its value.
 
 section TheoremForm
 open Meta
+
+/-- The definition `d` that a theorem of type `type` characterizes **totally**:
+`∀ args x, x = d args ↔ P` (either iff or equation the other way round), where `args` are all the other
+variables, each once, and the universe levels of `d` are distinct parameters. No assumption is left out:
+for every choice of its arguments, `d args` is the one object with the property `P`. So two versions of
+`d` with the same property are equal. A characterization by a uniqueness theorem, up to another relation,
+on a domain, or for some of the arguments only, is not total. -/
+def totalCharacterization? (type : Expr) : MetaM (Option Name) :=
+  forallTelescope type fun xs concl => do
+    let some (a, b) := concl.iff? | return none
+    for rel in [a, b] do
+      let some (_, l, r) := rel.eq? | continue
+      for (cand, defn) in [(l, r), (r, l)] do
+        unless cand.isFVar && xs.contains cand do continue
+        let .const d us := defn.getAppFn | continue
+        let args := defn.getAppArgs
+        unless args.all (fun x => x.isFVar && x != cand) && args.toList.eraseDups.length == args.size do continue
+        unless xs.all fun x => x == cand || args.contains x do continue
+        unless us.all (·.isParam) && us.eraseDups.length == us.length do continue
+        unless ((← getEnv).find? d).any fun i => i matches .defnInfo _ | .opaqueInfo _ do continue
+        return some d
+    return none
 
 /-- Proves `goal` from `lemmas` and the local context: by an assumption, or after introductions by
 an assumption, by reflexivity, by an instance, or by one of `lemmas` whose premises are proved the
@@ -802,8 +858,10 @@ private structure TheoremShape where
   context : Array String
   variables : Array String
   specialized : Array String
-  /-- Whether the property mentions the definition it characterizes. -/
-  circular : Bool
+  /-- Whether the characterization is total (`CharEntry.total`). -/
+  total : Bool
+  /-- What the property rests on the definition it characterizes through, if it does. -/
+  circular : Option Name
 
 /-- The definition `defn` is `target` applied to arguments, when `explicit?` names it; otherwise the
 head constant of `defn`, when that is a definition. -/
@@ -885,7 +943,7 @@ private def readTheorem (thmType : Expr) (levelParams : List Name) (explicit? : 
             let a := (← instantiateMVars a).eta
             unless a.isFVar && xs.contains a do
               specialized := specialized.push s!"{names.getD k `_} := {← pp a}"
-        let circular := props.any (·.1.getUsedConstants.contains target)
+        let circular := restsThrough? (← getEnv) (props.flatMap (·.1.getUsedConstants)) target
         -- existence: the definition in the candidate's place satisfies each condition
         let lemmas := lemmasFor target
         -- A premise may be assumed when it is a proposition about the theorem's own variables,
@@ -932,7 +990,8 @@ private def readTheorem (thmType : Expr) (levelParams : List Name) (explicit? : 
             -- with binder types: `∃ e : K ≃+*o ℝ, …` says what `e` is an isomorphism of
             relation := (← withOptions (Lean.pp.funBinderTypes.set · true) (ppExpr rel)).pretty (width := 1000)
             relationHead := inner.getAppFn.constName?.getD .anonymous
-            conditions, context, variables, specialized, circular }
+            conditions, context, variables, specialized, circular
+            total := (← totalCharacterization? thmType) == some target }
     return none
 
 end TheoremForm
@@ -984,8 +1043,8 @@ register_option characterization.checkExistence : Bool := {
 
 register_option characterization.checkNotCircular : Bool := {
   defValue := true
-  descr := "warn when a predicate carrying `@[characterization property f]` mentions `f`, which \
-    would make the characterization vacuous"
+  descr := "warn when the property of a characterization of `f` rests on `f`, directly or through \
+    other definitions, which would make the characterization vacuous"
 }
 
 /-- The role named by `stx`.
@@ -1059,10 +1118,12 @@ initialize registerBuiltinAttribute {
               the annotation in the module that declares one of them."
         if (charEntries env).any fun e => e.role == .theorem && e.declName == declName then
           throwError "`{declName}` is already registered as a characterization"
-        if shape.circular && characterization.checkNotCircular.get (← getOptions) then
-          logWarning m!"the property `{declName}` states about `{shape.candidate}` mentions \
-            `{target}`, the definition it characterizes: a property that refers to the definition \
-            pins nothing down. Set `characterization.checkNotCircular` to `false` to silence this."
+        if let some through := shape.circular then
+          if characterization.checkNotCircular.get (← getOptions) then
+            logWarning m!"the property `{declName}` states about `{shape.candidate}` \
+              {circularityNote target through}, the definition it characterizes: a property that \
+              rests on the definition pins nothing down. Set \
+              `characterization.checkNotCircular` to `false` to silence this."
         let open_ := shape.conditions.filter (!·.proved)
         if !open_.isEmpty && characterization.checkExistence.get (← getOptions) then
           logWarning m!"`{declName}` characterizes `{target}` only once `{target}` is shown to \
@@ -1076,7 +1137,8 @@ initialize registerBuiltinAttribute {
                     relation := shape.relation, relationHead := shape.relationHead, comment
                     form := shape.form, candidate := shape.candidate
                     conditions := shape.conditions, context := shape.context
-                    variables := shape.variables, specialized := shape.specialized } : CharEntry).toEntry
+                    variables := shape.variables, specialized := shape.specialized
+                    total := shape.total } : CharEntry).toEntry
           anchor
         unless (specEntries env).any fun e => e.theoremName == declName && e.target == target do
           addEntry ({ theoremName := declName, target, comment } : SpecEntry).toEntry anchor
@@ -1112,15 +1174,16 @@ initialize registerBuiltinAttribute {
           e.role == .property && e.declName == declName && e.target == target then
         throwError "`{declName}` is already registered as a characterizing property of `{target}`"
 
-      -- A property that refers to the definition it characterizes is satisfied by that definition
+      -- A property that rests on the definition it characterizes is satisfied by that definition
       -- for no reason at all, and pins nothing down. Nearly always a mistake, but only nearly —
       -- the reference can sit in a side condition that carries none of the content — so it is a
       -- warning, as the corresponding check on `@[specifies]` is.
       if characterization.checkNotCircular.get (← getOptions) then
-        if (predicateUses info).contains target then
+        if let some through := restsThrough? env (contentUses env declName) target then
           logWarning m!"`{declName}` is marked as a characterizing property of `{target}`, but it \
-            mentions `{target}`: a property that refers to the definition it characterizes pins \
-            nothing down. Set `characterization.checkNotCircular` to `false` to silence this."
+            {circularityNote target through}: a property that rests on the definition it \
+            characterizes pins nothing down. Set `characterization.checkNotCircular` to `false` \
+            to silence this."
 
       addEntry ({ declName, role := .property, property := declName, target, comment } : CharEntry).toEntry
         anchor

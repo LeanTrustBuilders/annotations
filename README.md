@@ -62,6 +62,16 @@ in context; a premise of a specification theorem that the context lacks is assum
 open, with a warning, and the characterization as incomplete; applying the attribute again later
 picks up specification theorems declared in between.
 
+An iff is **total** when it covers every argument of the definition and assumes nothing else:
+`∀ args x, x = d args ↔ P x args`, with `=` the relation. For every choice of its arguments, `d args` is
+then the one object with the property, and two versions of `d` with the same property are equal: such a
+characterization survives any rewriting of the definition (trust-extract's facet
+`characterization.property`).
+
+A property that rests on the definition pins nothing down, even when the theorem is proved: the attribute
+warns when the property mentions the definition, or anything built from it ("`m` is the supremum of `s`
+for an order built with that supremum").
+
 A type can be characterized up to isomorphism the same way: the candidate is a type, its property its
 instance arguments, and the relation an isomorphism type, possibly under `Nonempty`. The isomorphism
 pins down only the structure its type names.
@@ -128,7 +138,7 @@ The payloads are the format: the extractor exports them as they are, in the `ent
 | `claim` | `{}`, or `{reference}` |
 | `example_of`, `nonexample_of` | `{target}`: the definition |
 | `specifies` | `{target, comment}` |
-| `characterization` | `role` (`property`, `existence`, `uniqueness` or `theorem`), `property` (the predicate, or for `theorem` the theorem itself), `target` (the definition), `relation` (the uniqueness theorem's conclusion as written), `relationHead` (its head constant), `comment`. For `theorem`, also `form` (`iff` or `uniqueness`), `candidate`, `conditions` (each `{text, proved, by, assuming}`), `context` (every other assumption, as written), `variables`, `specialized` (arguments of the definition it fixes) and `complete` |
+| `characterization` | `role` (`property`, `existence`, `uniqueness` or `theorem`), `property` (the predicate, or for `theorem` the theorem itself), `target` (the definition), `relation` (the uniqueness theorem's conclusion as written), `relationHead` (its head constant), `comment`. For `theorem`, also `form` (`iff` or `uniqueness`), `candidate`, `conditions` (each `{text, proved, by, assuming}`), `context` (every other assumption, as written), `variables`, `specialized` (arguments of the definition it fixes), `complete` and `total` (an iff, with `=`, for every argument of the definition and with no other assumption) |
 | `domain` | `{predicate, statement, note, source}`: the hidden predicate, the domain as written, the note, and `author` or `catalogue` |
 | `up_to` | `{relation, statement, relationHead, note, source}`: the hidden relation, the relation applied to two variables, its head constant, the note, and `author` or `catalogue` |
 | `bridge_goal` | `{old, of, oldHash, relation, from}`: the old copy, the declaration, the old version's meaning hash, `eq` (`up-to` for a structure), and the old version (`library`, `commit`, `toolchain`). On the goal, written by `bridge_import` |
