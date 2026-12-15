@@ -21,7 +21,7 @@ extractor links this package once and exports each attribute as a dataset facet.
 | `@[example_of d]` | a theorem | a concrete object satisfies the definition `d`: `d` is not vacuous |
 | `@[nonexample_of d]` | a theorem | a concrete object does *not* satisfy `d`: `d` is not trivially true |
 | `@[specifies d "why"]` | a theorem | part of the specification of `d`: a property its author offers as evidence that `d` is the intended one. `d` may be omitted in `d`'s namespace; repeatable |
-| `@[characterization "why"]`, `@[characterization d "why"]` | a theorem | the theorem characterizes a definition: an iff `R x (d …) ↔ property of x`, or a uniqueness theorem `hypotheses on x → R x (d …)` (below) |
+| `@[characterization "why"]`, `@[characterization d "why"]` | a theorem | the theorem characterizes a definition: an equation `d … = e`, an iff `x ∈ d … ↔ property of x`, `d … ↔ property` or `R x (d …) ↔ property of x`, or a uniqueness theorem `hypotheses on x → R x (d …)` (below) |
 | `@[characterization property d "why"]` | a predicate `P` | `d` is *the* object with property `P`, up to a relation, with `@[characterization existence]` (`d` satisfies `P`) and `@[characterization uniqueness]` (`P` determines its subject) on the theorems. For a property worth a name of its own |
 | `@[up_to R "note"]` | a definition | what the definition is determined up to: a relation on its result type, with its arguments in scope (`@[up_to (· =ᵐ[μ] ·)]`). A statement that tells related values apart is about the representative chosen |
 | `@[domain (proposition) "note"]` | a definition | where the definition is meant to apply: a proposition about its arguments (`@[domain (0 ≤ p ∧ 0 < q)]`), or a function of its explicit arguments (`@[domain (fun n => 0 < n)]`). Outside it, the value is a junk value or a convention |
@@ -62,10 +62,27 @@ in context; a premise of a specification theorem that the context lacks is assum
 open, with a warning, and the characterization as incomplete; applying the attribute again later
 picks up specification theorems declared in between.
 
-An iff is **total** when it covers every argument of the definition and assumes nothing else:
-`∀ args x, x = d args ↔ P x args`, with `=` the relation. For every choice of its arguments, `d args` is
-then the one object with the property, and two versions of `d` with the same property are equal: such a
-characterization survives any rewriting of the definition (trust-extract's facet
+The lemmas a library already has say what a definition is with no candidate, and are characterizations
+as they stand, read before the other forms:
+
+```lean
+@[characterization] theorem regret_eq_sum_gap : regret ν A t ω = ∑ s ∈ range t, gap ν (A s ω) := …
+@[characterization] theorem mem_simplex_iff : w ∈ simplex α ↔ (∀ a, 0 ≤ w a) ∧ ∑ a, w a = 1 := …
+@[characterization] theorem isNumeraire_iff : IsNumeraire X S P ↔ IsEVar X S ∧ … := …
+```
+
+* an **equation** `d args = e`, possibly under a coercion to functions, `⇑(d args) y = e`;
+* a **membership** `y ∈ d args ↔ P y`;
+* a **predicate** `d args ↔ P`, `d` a definition or an inductive type such as a structure (`IsEVar`).
+
+The definition has the property by reflexivity. A class's operation, a numeral, logic and notation are
+never the definition characterized: `IsBig n ↔ 10 ≤ n` characterizes `IsBig`, not `10` up to `≤`.
+
+A characterization is **total** when it says, for every argument of the definition and with nothing else
+assumed, which object it is: `∀ args x, x = d args ↔ P x args`, `∀ args, d args = e` (or
+`⇑(d args) ys = e`), `∀ args, d args ↔ P args`, or `∀ args x, x ∈ d args ↔ P x args` when `d args` is a
+set or set-like, whose elements determine it (not a list). Two versions of `d` with the same property are
+then equal: such a characterization survives any rewriting of the definition (trust-extract's facet
 `characterization.property`).
 
 A property that rests on the definition pins nothing down, even when the theorem is proved: the attribute
@@ -138,7 +155,7 @@ The payloads are the format: the extractor exports them as they are, in the `ent
 | `claim` | `{}`, or `{reference}` |
 | `example_of`, `nonexample_of` | `{target}`: the definition |
 | `specifies` | `{target, comment}` |
-| `characterization` | `role` (`property`, `existence`, `uniqueness` or `theorem`), `property` (the predicate, or for `theorem` the theorem itself), `target` (the definition), `relation` (the uniqueness theorem's conclusion as written), `relationHead` (its head constant), `comment`. For `theorem`, also `form` (`iff` or `uniqueness`), `candidate`, `conditions` (each `{text, proved, by, assuming}`), `context` (every other assumption, as written), `variables`, `specialized` (arguments of the definition it fixes), `complete` and `total` (an iff, with `=`, for every argument of the definition and with no other assumption) |
+| `characterization` | `role` (`property`, `existence`, `uniqueness` or `theorem`), `property` (the predicate, or for `theorem` the theorem itself), `target` (the definition), `relation` (the uniqueness theorem's conclusion as written), `relationHead` (its head constant), `comment`. For `theorem`, also `form` (`iff`, `uniqueness`, `equation`, `membership` or `predicate`), `candidate`, `conditions` (each `{text, proved, by, assuming}`), `context` (every other assumption, as written), `variables`, `specialized` (arguments of the definition it fixes), `complete` and `total` (above) |
 | `domain` | `{predicate, statement, note, source}`: the hidden predicate, the domain as written, the note, and `author` or `catalogue` |
 | `up_to` | `{relation, statement, relationHead, note, source}`: the hidden relation, the relation applied to two variables, its head constant, the note, and `author` or `catalogue` |
 | `bridge_goal` | `{old, of, oldHash, relation, from}`: the old copy, the declaration, the old version's meaning hash, `eq` (`up-to` for a structure), and the old version (`library`, `commit`, `toolchain`). On the goal, written by `bridge_import` |
