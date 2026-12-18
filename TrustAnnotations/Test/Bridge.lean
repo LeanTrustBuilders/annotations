@@ -66,7 +66,7 @@ def triple (a n : Nat) : Nat := a * n
 /--
 warning: no goal for TrustAnnotations.Test.Bridge.triple: its old and new versions have different types:
   function expected
-    From1.OLD.TrustAnnotations.Test.Bridge.triple a n
+    @From1.OLD.TrustAnnotations.Test.Bridge.triple a n
 -/
 #guard_msgs in
 bridge_import "TrustAnnotations/Test/bridge-cone-signature.json"
@@ -118,6 +118,16 @@ info: Small: ∀ (n : Nat), n < 10 ↔ n < 5
     let some (.defnInfo v) := (← getEnv).find? (`TrustAnnotations.Test.Bridge.From2.goal.TrustAnnotations.Test.Bridge ++ s)
       | throwError "no goal for {s}"
     logInfo m!"{s}: {v.value}"
+
+-- An old copy is a structure as the new version is: projections, eta and large elimination.
+/-- info: [true, true, true] -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let flags (v : InductiveVal) := [v.isImpredicative, v.isK, v.hasProjections, v.hasEta, v.hasLargeElim]
+  [`Pt, `Box, `Small].mapM fun s => do
+    let o ← getConstInfoInduct (`TrustAnnotations.Test.Bridge.From2.OLD.TrustAnnotations.Test.Bridge ++ s)
+    let n ← getConstInfoInduct (`TrustAnnotations.Test.Bridge ++ s)
+    return flags o == flags n && flags o == [false, false, true, true, true]
 
 @[bridge] theorem pt_bridge : From2.goal.TrustAnnotations.Test.Bridge.Pt := by bridge_structure
 

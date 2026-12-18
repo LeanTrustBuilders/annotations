@@ -139,19 +139,33 @@ meta def decConst (exprs : Array Expr) (c : Json) : Except String Const := do
 
 /-! ## Rebuilding the old versions -/
 
+/-- The old version of the structure `c`, with constructor `ctor : ctorType`, as an inductive type
+named `old c.name`. Its flags (impredicative, K-like, projections, eta, large elimination) are those
+Lean's elaborator infers, which the kernel checks: the strongest it accepts. The elaborator infers
+them with the type a local variable in the constructor's type. -/
+meta def oldStructure (old : Name → Name) (c : Const) (ctor : Name) (ctorType : Expr) : MetaM InductiveType := do
+  let type : InductiveType :=
+    { name := old c.name, type := c.type, ctors := [{ name := old ctor, type := ctorType }],
+      isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := false }
+  withLocalDeclD `self c.type fun self => do
+    let ctorType' := ctorType.replace fun e => if e.isConstOf (old c.name) then some self else none
+    let [flagged] ← Elab.Command.inferInductiveFlags c.numParams #[self]
+        [{ type with ctors := [{ name := old ctor, type := ctorType' }] }]
+      | throwError "{c.name}: no flags inferred"
+    return { flagged with ctors := type.ctors }
+
 /-- The declaration that adds the old version of `c` as `old c.name`. -/
-meta def oldDecl (old : Name → Name) (c : Const) : Except String Declaration := do
+meta def oldDecl (old : Name → Name) (c : Const) : MetaM Declaration := do
   match c.kind with
   | "induct" =>
-    let some (ctor, ctorType) := c.ctor? | throw s!"{c.name}: no constructor"
-    return .inductDecl c.levelParams c.numParams
-      [{ name := old c.name, type := c.type, ctors := [{ name := old ctor, type := ctorType }] }] false
+    let some (ctor, ctorType) := c.ctor? | throwError "{c.name}: no constructor"
+    return .inductDecl c.levelParams c.numParams [← oldStructure old c ctor ctorType] false
   | _ =>
-  let some value := c.value? | throw s!"{c.name}: no value"
+  let some value := c.value? | throwError "{c.name}: no value"
   match c.kind with
   | "defn" => return .defnDecl (mkDefinitionValEx (old c.name) c.levelParams c.type value c.hints .safe [old c.name])
   | "thm" => return .thmDecl ⟨⟨old c.name, c.levelParams, c.type⟩, value, [old c.name]⟩
-  | k => throw s!"{c.name}: cannot rebuild a {k}"
+  | k => throwError "{c.name}: cannot rebuild a {k}"
 
 /-- `p₁ ∧ … ∧ pₙ`, `True` for none. -/
 meta def mkConj (ps : Array Expr) : Expr :=
@@ -284,9 +298,7 @@ meta def elabBridgeImport : CommandElab := fun stx => do
       if (← getEnv).contains (old c.name) then
         added := added.insert (old c.name)
         continue
-      let decl ← match oldDecl old c with
-        | .ok d => pure d
-        | .error e => throwError "{path}: {e}"
+      let decl ← tryCatch (liftTermElabM (oldDecl old c)) fun e => throwError "{path}: {e.toMessageData}"
       liftCoreM (addDecl decl)
       added := added.insert (old c.name)
     pending := rest
