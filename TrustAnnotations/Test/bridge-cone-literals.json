@@ -1,0 +1,43 @@
+{
+ "spec": "ltb-bridge-cone/1",
+ "namespace": "TrustAnnotations.Test.Bridge.From3",
+ "from": {
+  "library": "TrustAnnotations",
+  "commit": "3",
+  "toolchain": "test"
+ },
+ "levels": [],
+ "exprs": [
+  [
+   "const",
+   [
+    "ByteArray"
+   ],
+   []
+  ],
+  [
+   "bytes",
+   [
+    97,
+    98
+   ]
+  ]
+ ],
+ "consts": [
+  {
+   "name": [
+    "TrustAnnotations",
+    "Test",
+    "Bridge",
+    "magic"
+   ],
+   "kind": "defn",
+   "levelParams": [],
+   "type": 0,
+   "value": 1,
+   "hints": 1,
+   "oldHash": "0123456789abcdef",
+   "goal": true
+  }
+ ]
+}

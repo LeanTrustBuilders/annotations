@@ -15,7 +15,8 @@ that does not state it. `bridge-cone-signature.json` holds an old `triple` of on
 where the current one takes two: no goal can state them equal, so `bridge_import` states none, says so,
 and still rebuilds the old version. `bridge-cone-structure.json`, exported by `trust-extract
 bridge-export`, holds old versions of three structures: `Pt`, whose law is a field `0 < x`, `Box`,
-whose field is a `Nat`, and `Small`, whose bound is `n < 10`.
+whose field is a `Nat`, and `Small`, whose bound is `n < 10`. `bridge-cone-literals.json` holds, by
+hand, an old `magic` that is the byte array literal `b"ab"`, as the current one is.
 -/
 
 open Lean
@@ -157,5 +158,20 @@ bridge TrustAnnotations.Test.Bridge.pt_bridge {"goal":"TrustAnnotations.Test.Bri
   let env ← getEnv
   let old := `TrustAnnotations.Test.Bridge.From2.OLD.TrustAnnotations.Test.Bridge.Pt
   logInfo m!"old copy {env.contains old}, its constructor {env.contains (old ++ `mk)}, its recursor {env.contains (old ++ `rec)}"
+
+/-! Literals: a byte array literal is rebuilt as one. -/
+
+def magic : ByteArray := b"ab"
+
+bridge_import "TrustAnnotations/Test/bridge-cone-literals.json"
+
+/-- info: true -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let some (.defnInfo v) := (← getEnv).find? `TrustAnnotations.Test.Bridge.From3.OLD.TrustAnnotations.Test.Bridge.magic
+    | throwError "no old copy"
+  return v.value == .lit (.byteArrayVal ⟨#[97, 98]⟩)
+
+@[bridge] theorem magic_bridge : From3.goal.TrustAnnotations.Test.Bridge.magic := by exact rfl
 
 end TrustAnnotations.Test.Bridge

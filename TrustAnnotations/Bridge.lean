@@ -97,6 +97,9 @@ meta def decode (j : Json) (map : Name → Name) : Except String (Array Expr) :=
       | "let" => do pure (Expr.letE (← decName a[1]!) (← get 2) (← get 3) (← get 4) (← a[5]!.getBool?))
       | "nat" => do pure (Expr.lit (.natVal (← a[1]!.getStr?).toNat!))
       | "str" => do pure (Expr.lit (.strVal (← a[1]!.getStr?)))
+      | "bytes" => do
+        let bs ← (← a[1]!.getArr?).mapM fun b => do return (← b.getNat?).toUInt8
+        pure (Expr.lit (.byteArrayVal ⟨bs⟩))
       | "alias" => get 1
       | "proj" => do pure (Expr.proj (map (← decName a[1]!)) (← a[2]!.getNat?) (← get 3))
       | k => throw s!"bad expression {k}"
